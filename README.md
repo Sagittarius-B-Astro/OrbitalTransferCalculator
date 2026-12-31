@@ -2,7 +2,19 @@
 
 Calculates and visualizes the orbital transfers from Astronautics: **Hohmann**, **bi-elliptic**, **common-apse-line**, **apse-line rotation**, and the minimum-Δv **two-impulse plane change** between two arbitrary orbits. Results are plotted in 3-D with Desmos.
 
-Everything runs **client-side in plain JavaScript** (ES modules, no build step, no server). The plane-change solver was originally written in Python and run in the browser through Pyodide; it has been ported to native JS (see [Why Pyodide was removed](#why-pyodide-was-removed)). The Python version is kept under `reference/python/` as an independent implementation and as the source of the JS test fixtures.
+[**Live calculator**](https://sagittarius-b-astro.github.io/OrbitalTransferCalculator/) · [**Report**](https://sagittarius-b-astro.github.io/pfolio/Static/orbital_transfer.html) · [**Source**](https://github.com/Sagittarius-B-Astro/OrbitalTransferCalculator)
+
+## Inputs, method, outputs
+
+| | |
+|---|---|
+| **Inputs** | Typed by the user: central-body mass and radius, plus the orbit parameters for the chosen transfer. No external dataset is used. |
+| **Method** | Closed-form two-body equations for four transfer types. The plane change is a numerical minimization: a grid search refined by Nelder-Mead and Brent, plus a separate solver for burns on the line of nodes. |
+| **Outputs** | Δv per burn and in total, transfer time where it applies, and a 3-D plot. |
+
+**Why two methods:** the first four transfers have exact formulas, so nothing needs to be searched. The plane change has no general closed form, because the best burn locations are themselves unknown.
+
+Everything runs **client-side in plain JavaScript** (ES modules, no build step, no server). The plane-change solver was originally written in Python and run in the browser through Pyodide; it has been ported to native JS (see [Why Pyodide was removed](#why-pyodide-was-removed)). The Python version is kept under `reference/` as an independent implementation and as the source of the JS test fixtures.
 
 ## Repository layout
 
@@ -25,23 +37,65 @@ src/
   ui/results.js                 result box HTML
   plot/desmos.js                one plotter per transfer type
 tests/js/                       Node tests (node:test) + fixtures/planechange_reference.json (from the Python reference)
-reference/python/               Python reference implementation (numpy only) - NOT used by the web app
-  planechange/                  optimizers, kepler, frames, lambert_izzo, pparam, min_dv, nodal
-  tests/                        pytest suite for the Python package
+scripts/time_solve.mjs          times the JS plane-change solver on the six reference cases
+reference/                      Python reference implementation (numpy only) - NOT used by the web app
+  planechange/                  optimizers, kepler, frames, lambert_izzo, pparam, min_dv, nodal, main
+  py/                           pytest suite for the Python package
   scripts/                      gen_planechange_fixtures.py, validate_claims.py, bench_p_vs_lambert.py
+  loader.js                     the retired Pyodide loader, kept for history only
 ```
+
+### How the files fit together
+
+```
+index.html -> src/main.js
+                |-- ui/params.js      read the inputs
+                |-- math/index.js     pick the solver
+                |     |-- hohmann / bielliptic / commonApse / apseRotate
+                |     `-- planechange/index.js
+                |           |-- search.js  -> pFamily.js -> optimize.js   general search
+                |           |-- nodal.js   -> optimize.js                 burns on the line of nodes
+                |           `-- kepler.js                                 time of flight, arc for plotting
+                |-- ui/results.js     show the numbers
+                `-- plot/desmos.js    draw the orbits
+
+reference/planechange (Python) -> gen_planechange_fixtures.py -> fixtures JSON -> tests/js
+```
+
+The math is kept apart from the DOM so Node can test it without a browser. The Python version is kept apart from the app so the two implementations can check each other.
+
+### Main functions
+
+| File | Function | Purpose |
+|---|---|---|
+| `math/index.js` | `computeTransfer` | Calls the solver for the selected transfer type |
+| `math/hohmann.js`, `bielliptic.js`, `commonApse.js`, `apseRotate.js` | `compute...` | Closed-form Δv for one transfer type |
+| `planechange/index.js` | `computePlaneChange` | Runs both searches and returns the cheaper transfer |
+| `planechange/search.js` | `globalSearch` | Grid scan, then polishes the best local minima |
+| `planechange/nodal.js` | `minDeltaVNodal` | Best transfer when the burns are at opposite nodes |
+| `planechange/pFamily.js` | `makeCell`, `bestPForWay`, `cellMin` | For two fixed burn points, finds the cheapest connecting conic |
+| `planechange/kepler.js` | `timeOfFlight`, `conicForPlot`, `minRadiusOnArc` | Transfer time, plotted arc, closest approach |
+| `planechange/optimize.js` | `brentMin`, `nelderMead` | 1-D and n-D minimizers |
+| `planechange/geometry.js` | `makeOrbit`, `stateAt`, `anomalyOf` | Orbit setup and conversion between anomaly and position/velocity |
+| `ui/params.js` | `renderTypeParams`, `readTypeParams` | Draws the input form and reads it back |
+| `ui/results.js` | `renderResults` | Formats the results |
+| `plot/desmos.js` | `transferExpressions` | Sends the orbits to Desmos |
 
 ## Running it
 
 Open `index.html` through any static file server (ES modules need `http://`, not `file://`), e.g. `python3 -m http.server`. Deployment is any static host (GitHub Pages works as is).
 
 ```bash
-npm test                        # JS tests (node --test tests/js/*.test.js)
-node tests/js/verify_planechange.mjs   # end-to-end plane-change checks against closed forms and Python reference values
-# optional, Python reference package
-pip install numpy pytest && python3 -m pytest -q reference/python/tests
-python3 reference/python/scripts/gen_planechange_fixtures.py   # regenerate tests/js/fixtures/planechange_reference.json (~1 min)
+npm test                        # 25 JS tests (needs Node, no packages to install)
+node scripts/time_solve.mjs     # solver timing on the six reference cases
+
+# optional: Python reference
+pip install numpy pytest
+python3 -m pytest -q reference/py                  # 58 tests, about 1 min
+python3 reference/scripts/validate_claims.py       # numerical checks, about 1 min
 ```
+
+**Regenerating the fixtures:** `gen_planechange_fixtures.py` writes to `reference/tests/js/fixtures/`, not the `tests/js/fixtures/` folder that the JS tests read. Copy the file across after regenerating it.
 
 ## Transfer types
 
@@ -111,21 +165,21 @@ The first implementation ran the Python solver in the browser through Pyodide. I
 
 ## Verification
 
-`node tests/js/verify_planechange.mjs` checks, all passing at the time of writing:
+These checks live in `tests/js/planechange.test.js`:
 
 | Check | Result |
 |---|---|
 | Pure 20° plane change at 7000 km | 2.6207168 km/s = 2v·sin(Δi/2), matches to 1e-9 |
 | 7000 → 14000 km circular with 20° plane change | 2.957460 km/s = Hohmann with the plane change optimally split between burns (closed-form reference); whole change at apoapsis would be 3.1071 km/s (4.8 % more); method `nodal`; transfer time = Hohmann half period |
 | Coplanar circular 7000 → 14000 km | 2.146528 km/s = Hohmann, method `general` |
-| Six reference cases (circular, LEO→GEO 28.5°, E1–E4 elliptic/Molniya) vs. the high-effort Python search | JS ≤ Python in every case; E1–E4 agree to ≥ 6 digits |
-| F(ν₁, ν₂) at three random points vs Python | agree to ≈ 1e-9 |
-| Resulting conic passes through both burn points; Δv₁ + Δv₂ = total | end-point errors < 1e-10 km |
-| Grid 36 / 72 / 144 on two elliptic cases | identical to 8 digits |
+| Six reference cases (circular, LEO→GEO 28.5°, E1–E4 elliptic/Molniya) vs. the high-effort Python search | JS is never worse than Python beyond the test tolerance; E1–E4 agree to ≥ 6 digits |
+| F(ν₁, ν₂) at 14 random points vs Python | agree within 1e-7 relative |
+| Resulting conic passes through both burn points; Δv₁ + Δv₂ = total | end-point errors < 1e-6 km (measured below 1e-10 km) |
+| Grid 36 / 72 / 144 on two elliptic cases | agree within 1e-6 km/s |
 
 Note on the two near-nodal reference cases (circular → circular, LEO → GEO): the Python general search reports values about 7e-6 and 8e-5 km/s *below* the exact nodal optimum. Those are rounding-noise artefacts of the 1/sin Δθ singularity, not real improvements (the closed-form value for the first case is 2.957460), which is why the JS tests allow 2e-4 km/s slack on cases flagged `nearNodal` in the fixture.
 
-The Python reference suite additionally checks the p-family against Izzo's Lambert solver (agreement ≈ 5e-12 km/s over 180 cases), Izzo solutions against an independent universal-variable propagator, and the worked example of Blanco (2025). Run `reference/python/scripts/validate_claims.py` to reproduce those numbers.
+The Python reference suite additionally checks the p-family against Izzo's Lambert solver (agreement ≈ 5e-12 km/s over 180 cases), Izzo solutions against an independent universal-variable propagator, and the worked example of Blanco (2025). Run `reference/scripts/validate_claims.py` to reproduce those numbers.
 
 ## Known limitations
 
@@ -138,7 +192,7 @@ The Python reference suite additionally checks the p-family against Izzo's Lambe
 ## Roadmap
 
 1. "Max time of flight" input → one-sided bound on p (p ≥ p\* for the short way, from one M = 0 Lambert solve per cell).
-2. Fixed-time-of-flight mode (needs a JS port of the Izzo solver; the Python one is in `reference/python/planechange/lambert_izzo.py`).
+2. Fixed-time-of-flight mode (needs a JS port of the Izzo solver; the Python one is in `reference/planechange/lambert_izzo.py`).
 3. Primer-vector check / third impulse.
 4. Hybrid certificate: Lipschitz branch and bound away from the singular set to certify the grid result, Nelder–Mead to polish.
 5. Show the basin list in the UI and let the user choose a basin to plot.
